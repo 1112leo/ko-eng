@@ -1,5 +1,6 @@
-//! Fail-closed release verification and bounded staging. No installation or execution.
+//! Fail-closed release verification and bounded staging. No process execution.
 pub mod download;
+pub mod transaction;
 use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
 use serde::Deserialize;
