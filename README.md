@@ -7,15 +7,16 @@ Windows, macOS, 브라우저용 초경량 한·영 입력 교정기.
 ## 개발 상태 (0.0.1)
 - Rust 순수 변환 엔진 및 CLI
 - Ed25519 서명된 업데이트 manifest 검증, 버전·플랫폼 확인, SHA-256 및 크기 검증
+- 선택적 HTTPS 다운로드 모듈, 크기 제한 및 검증된 임시 파일 보관
 - OS별 CI 구성
 
-아직 상주 앱, 설치 프로그램, 자동 업데이트 다운로드·설치·재실행, 자동 시작, 자동 교정, 확장 및 웹은 구현되지 않았습니다. 실행 가능한 정식 배포본이 아닙니다.
+아직 상주 앱, 설치 프로그램, 자동 업데이트 스케줄링·설치·재실행, 자동 시작, 자동 교정, 확장 및 웹은 구현되지 않았습니다. 실행 가능한 정식 배포본이 아닙니다.
 
 ## 개발
 Rust stable 및 Cargo가 필요합니다.
 
 ```sh
-cargo test --workspace
+cargo test --workspace --all-features
 cargo run -p ko-eng -- ko dkssudgktpdy
 cargo run -p ko-eng -- en 안녕하세요
 ```

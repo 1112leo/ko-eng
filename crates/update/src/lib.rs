@@ -1,4 +1,5 @@
-//! Offline, fail-closed release verification. No downloading or execution.
+//! Fail-closed release verification and bounded staging. No installation or execution.
+pub mod download;
 use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
 use serde::Deserialize;

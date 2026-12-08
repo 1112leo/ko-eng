@@ -15,5 +15,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable
-      - run: cargo test --workspace
-      - run: cargo build --workspace --release
+      - run: cargo test --workspace --all-features
+      - run: cargo build --workspace --all-features --release
