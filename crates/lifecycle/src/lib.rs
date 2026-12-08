@@ -92,40 +92,35 @@ impl Handoff {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn root() -> PathBuf {
-        let p = std::env::temp_dir().join(format!("ko-eng-lifecycle-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        fs::create_dir(&p).unwrap();
-        p
-    }
     #[test]
     fn gate_blocks_new_launches_until_handoff_finishes() {
-        let dir = root();
-        let old = start_normal(&dir).unwrap().unwrap();
-        assert!(start_normal(&dir).unwrap().is_none());
-        assert!(start_handoff_candidate(&dir).unwrap().is_none());
-        let handoff = Handoff::begin(&dir).unwrap().unwrap();
-        assert!(Handoff::begin(&dir).unwrap().is_none());
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let old = start_normal(dir).unwrap().unwrap();
+        assert!(start_normal(dir).unwrap().is_none());
+        assert!(start_handoff_candidate(dir).unwrap().is_none());
+        let handoff = Handoff::begin(dir).unwrap().unwrap();
+        assert!(Handoff::begin(dir).unwrap().is_none());
         assert!(!handoff.stopped().unwrap());
-        assert!(start_normal(&dir).unwrap().is_none());
-        assert!(start_handoff_candidate(&dir).unwrap().is_none());
+        assert!(start_normal(dir).unwrap().is_none());
+        assert!(start_handoff_candidate(dir).unwrap().is_none());
         drop(old);
         assert!(handoff.stopped().unwrap());
-        assert!(start_normal(&dir).unwrap().is_none());
-        let next = start_handoff_candidate(&dir).unwrap().unwrap();
+        assert!(start_normal(dir).unwrap().is_none());
+        let next = start_handoff_candidate(dir).unwrap().unwrap();
         drop(handoff);
-        assert!(start_normal(&dir).unwrap().is_none());
+        assert!(start_normal(dir).unwrap().is_none());
         drop(next);
-        assert!(start_handoff_candidate(&dir).unwrap().is_none());
-        assert!(start_normal(&dir).unwrap().is_some());
-        fs::remove_dir_all(dir).unwrap();
+        assert!(start_handoff_candidate(dir).unwrap().is_none());
+        assert!(start_normal(dir).unwrap().is_some());
     }
     #[test]
     fn dropped_handoff_unblocks_startup() {
-        let dir = root();
-        let guard = Handoff::begin(&dir).unwrap().unwrap();
-        assert!(start_normal(&dir).unwrap().is_none());
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let guard = Handoff::begin(dir).unwrap().unwrap();
+        assert!(start_normal(dir).unwrap().is_none());
         drop(guard);
-        assert!(start_normal(&dir).unwrap().is_some());
-        fs::remove_dir_all(dir).unwrap();
+        assert!(start_normal(dir).unwrap().is_some());
     }
 }
