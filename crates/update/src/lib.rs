@@ -2,6 +2,8 @@
 pub mod download;
 pub mod transaction;
 pub mod trial;
+#[cfg(windows)]
+pub mod windows_install;
 use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
 use serde::Deserialize;

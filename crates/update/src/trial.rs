@@ -36,7 +36,7 @@ fn terminate(child: &mut Child) {
     }
 }
 
-fn wait(child: &mut Child, limit: Duration) -> Result<(), TrialError> {
+pub(crate) fn wait(child: &mut Child, limit: Duration) -> Result<(), TrialError> {
     let start = Instant::now();
     loop {
         match child.try_wait() {

@@ -66,3 +66,71 @@ fn wrong_target_does_not_stage_or_execute() {
     assert_eq!(prepare_and_probe(&store, &mut staged, |_| panic!("must not execute verifier")), Err(TrialError::WrongTarget));
     assert_eq!(store.status().unwrap().pending, None);
 }
+
+#[cfg(windows)]
+#[test]
+fn installed_windows_cli_is_replaced_and_reexecuted() {
+    use ko_eng_update::windows_install::install_stopped_cli;
+    let root = tempfile::tempdir().unwrap();
+    let baseline = Version::new(0,0,0);
+    let version = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+    let app = root.path().join("ko-eng.exe");
+    fs::write(&app, b"old installation fixture").unwrap();
+    let store = UpdateStore::open(root.path(), &baseline).unwrap();
+    let mut staged = candidate(&version, &host_target());
+    assert_eq!(install_stopped_cli(&store, &mut staged, fixture_policy).unwrap(), version);
+    assert_eq!(fs::read(&app).unwrap(), fs::read(env!("CARGO_BIN_EXE_ko-eng")).unwrap());
+    assert_eq!(store.status().unwrap().active, version);
+    assert_eq!(store.status().unwrap().pending, None);
+    assert!(!root.path().join("ko-eng.previous.exe").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn rejected_installed_candidate_restores_previous_file() {
+    use ko_eng_update::windows_install::{install_stopped_cli, InstallError};
+    use std::cell::Cell;
+    let root = tempfile::tempdir().unwrap();
+    let baseline = Version::new(0,0,0);
+    let version = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+    let app = root.path().join("ko-eng.exe");
+    let original = b"old installation fixture";
+    fs::write(&app, original).unwrap();
+    let store = UpdateStore::open(root.path(), &baseline).unwrap();
+    let mut staged = candidate(&version, &host_target());
+    let app_checks = Cell::new(0);
+    let policy = |path: &Path| {
+        if path.file_name().and_then(|n| n.to_str()) == Some("ko-eng.exe") {
+            app_checks.set(app_checks.get() + 1);
+            if app_checks.get() == 2 {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected post-replacement failure"));
+            }
+        }
+        Ok(())
+    };
+    assert_eq!(install_stopped_cli(&store, &mut staged, policy), Err(InstallError::PlatformRejected));
+    assert_eq!(fs::read(&app).unwrap().as_slice(), original);
+    assert_eq!(store.status().unwrap().active, baseline);
+    assert_eq!(store.status().unwrap().pending, None);
+    assert!(!root.path().join("ko-eng.previous.exe").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn interrupted_replacement_recovers_from_backup() {
+    use ko_eng_update::windows_install::recover_interrupted;
+    let root = tempfile::tempdir().unwrap();
+    let baseline = Version::new(0,0,0);
+    let version = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+    let store = UpdateStore::open(root.path(), &baseline).unwrap();
+    store.prepare(&mut candidate(&version, &host_target())).unwrap();
+    fs::write(root.path().join("ko-eng.previous.exe"), b"old").unwrap();
+    fs::write(root.path().join("ko-eng.exe"), b"new").unwrap();
+    drop(store);
+    let store = UpdateStore::open(root.path(), &baseline).unwrap();
+    assert!(recover_interrupted(&store).unwrap());
+    assert_eq!(fs::read(root.path().join("ko-eng.exe")).unwrap(), b"old");
+    assert_eq!(store.status().unwrap().active, baseline);
+    assert_eq!(store.status().unwrap().pending, None);
+    assert!(!recover_interrupted(&store).unwrap());
+}
