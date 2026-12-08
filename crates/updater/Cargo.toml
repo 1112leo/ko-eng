@@ -1,0 +1,8 @@
+[package]
+name = "ko-eng-updater"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ko-eng-update = { path = "../update", features = ["https"] }
+semver = "1"

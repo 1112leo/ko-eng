@@ -124,6 +124,28 @@ pub fn download(
     }, trusted_key, installed, target)
 }
 
+/// Check only signed metadata; do not download or execute an artifact.
+#[cfg(feature = "https")]
+pub fn check(trusted_key: &[u8; 32], installed: &Version, target: &str) -> Result<Option<Version>, DownloadError> {
+    use std::time::Duration;
+    let config = ureq::Agent::config_builder()
+        .https_only(true).max_redirects(5)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_per_read(Some(Duration::from_secs(20)))
+        .timeout_global(Some(Duration::from_secs(60))).build();
+    let agent: ureq::Agent = config.into();
+    let get = |name: &str, limit| -> Result<Vec<u8>, DownloadError> {
+        let response = agent.get(&format!("{ROOT}/latest/download/{name}"))
+            .header("User-Agent", "ko-eng-updater").header("Accept-Encoding", "identity")
+            .call().map_err(|_| DownloadError::Network)?;
+        if response.status().as_u16() != 200 { return Err(DownloadError::Network); }
+        bounded(response.into_body().into_reader(), limit)
+    };
+    let manifest = get("manifest.json", MAX_MANIFEST)?;
+    let signature: [u8; 64] = get("manifest.sig", 64)?.try_into().map_err(|_| Error::Signature)?;
+    Ok(select(&manifest, &signature, trusted_key, installed, target)?.map(|a| a.version().clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
