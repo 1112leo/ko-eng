@@ -1,0 +1,6 @@
+[package]
+name = "ko-eng-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

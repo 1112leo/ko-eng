@@ -1,5 +1,26 @@
 # ko-eng
 
-Windows, macOS, 브라우저를 위한 초경량 한·영 입력 교정기.
+Windows, macOS, 브라우저용 초경량 한·영 입력 교정기.
 
-개발 초기 단계입니다. Rust 네이티브 엔진, 이벤트 기반 상주 실행, 서명된 자동 업데이트를 우선합니다. 현재 설치 가능한 정식 릴리스는 없습니다.
+`dkssudgktpdy` → 안녕하세요 · `ㅗ디ㅣㅐ` → hello
+
+## 개발 상태 (0.0.1)
+- Rust 순수 변환 엔진 및 CLI
+- Ed25519 서명된 업데이트 manifest 검증, 버전·플랫폼 확인, SHA-256 및 크기 검증
+- OS별 CI 구성
+
+아직 상주 앱, 설치 프로그램, 자동 업데이트 다운로드·설치·재실행, 자동 시작, 자동 교정, 확장 및 웹은 구현되지 않았습니다. 실행 가능한 정식 배포본이 아닙니다.
+
+## 개발
+Rust stable 및 Cargo가 필요합니다.
+
+```sh
+cargo test --workspace
+cargo run -p ko-eng -- ko dkssudgktpdy
+cargo run -p ko-eng -- en 안녕하세요
+```
+
+업데이트 검증 규격과 배포 승인 조건: [docs/RELEASE.md](docs/RELEASE.md).
+전체 개발 방향: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+입력 기록을 저장하거나 전송하지 않습니다. 실제 상주 입력 처리 기능은 아직 없습니다.

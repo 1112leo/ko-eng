@@ -1,0 +1,7 @@
+[package]
+name = "ko-eng"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ko-eng-core = { path = "../core" }
