@@ -7,6 +7,7 @@ extern void ko_schedule(void);
 extern int ko_update_status(void);
 extern int ko_updates_configured(void);
 extern void ko_shutdown(void);
+extern int ko_resident_ready(void);
 
 #define TRAY (WM_APP+1)
 #define CHECK 101
@@ -14,6 +15,8 @@ extern void ko_shutdown(void);
 #define QUIT 103
 #define TIMER 1
 #define TRAY_RETRY 2
+#define READY (WM_APP+2)
+static BOOL ready_posted;
 static unsigned tray_attempts;
 static UINT taskbar_created;
 static NOTIFYICONDATAW icon;
@@ -95,6 +98,10 @@ static BOOL ensure_tray(HWND wnd) {
     if (Shell_NotifyIconW(NIM_ADD,&icon) || Shell_NotifyIconW(NIM_MODIFY,&icon)) {
         KillTimer(wnd,TRAY_RETRY);
         tray_attempts=0;
+        if (!ready_posted) {
+            if (!PostMessageW(wnd,READY,0,0)) { DestroyWindow(wnd); return FALSE; }
+            ready_posted=TRUE;
+        }
         return TRUE;
     }
     if (++tray_attempts>=20 || !SetTimer(wnd,TRAY_RETRY,3000,NULL)) {
@@ -110,6 +117,9 @@ static LRESULT CALLBACK window_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     switch(msg) {
+        case READY:
+            if (!ko_resident_ready()) DestroyWindow(wnd);
+            return 0;
         case TRAY:
             if (lp==WM_RBUTTONUP || lp==WM_LBUTTONUP || lp==WM_CONTEXTMENU) menu(wnd);
             return 0;

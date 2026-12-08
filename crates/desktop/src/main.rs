@@ -9,10 +9,13 @@ fn self_test() -> bool {
 #[cfg(any(windows, target_os = "macos"))]
 mod native {
     use std::{fs::{self, File, OpenOptions, TryLockError}, io, path::PathBuf,
-        process::{Child, Command, Stdio}, sync::{atomic::{AtomicI32, Ordering}, mpsc, Mutex},
+        process::{Child, Command, Stdio}, sync::{atomic::{AtomicBool, AtomicI32, Ordering}, mpsc, Mutex},
         thread::{self, JoinHandle}, time::{Duration, Instant}};
 
     // -1 unknown/not yet checked, 0 current, 1 available, 2 failure, 3 busy, 4 unconfigured.
+    static READY_MODE: AtomicBool = AtomicBool::new(false);
+    static READY_SENT: AtomicBool = AtomicBool::new(false);
+
     static UPDATE: AtomicI32 = AtomicI32::new(-1);
 
     struct Worker {
@@ -81,11 +84,27 @@ mod native {
         }
     }
 
-    pub fn run() -> io::Result<i32> {
-        let Some(_lock) = instance_lock()? else { return Ok(0); };
+    pub fn run(ready: bool) -> io::Result<i32> {
+        let Some(_lock) = instance_lock()? else { return Ok(if ready { 2 } else { 0 }); };
+        READY_MODE.store(ready, Ordering::Release);
+        READY_SENT.store(false, Ordering::Release);
         let result = unsafe { ko_native_run() };
         ko_shutdown();
         Ok(result)
+    }
+
+    fn write_ready(mut out: impl io::Write, version: &str) -> io::Result<()> {
+        writeln!(out, "KO-ENG READY {version}")?;
+        out.flush()
+    }
+
+    // Called by the native event loop after the tray/status item is usable.
+    // Normal startup performs no IPC or output. A failed handshake exits.
+    #[no_mangle]
+    pub extern "C" fn ko_resident_ready() -> i32 {
+        if !READY_MODE.load(Ordering::Acquire) { return 1; }
+        if READY_SENT.swap(true, Ordering::AcqRel) { return 1; }
+        i32::from(write_ready(io::stdout().lock(), env!("CARGO_PKG_VERSION")).is_ok())
     }
 
     #[no_mangle]
@@ -146,7 +165,7 @@ mod native {
 
     #[no_mangle]
     pub extern "C" fn ko_schedule() {
-        if !configured() { return; }
+        if !configured() || READY_MODE.load(Ordering::Acquire) && !READY_SENT.load(Ordering::Acquire) { return; }
         let Ok(mut slot) = WORKER.lock() else { return; };
         if slot.as_ref().is_some_and(|w| !w.join.is_finished()) { return; }
         if let Some(worker) = slot.take() { let _ = worker.join.join(); }
@@ -175,6 +194,13 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn ready_protocol_is_exact() {
+            let mut output = Vec::new();
+            write_ready(&mut output, "0.0.2").unwrap();
+            assert_eq!(output, b"KO-ENG READY 0.0.2\n");
+        }
 
         #[test]
         fn configuration_without_key_does_not_spawn() {
@@ -226,9 +252,14 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         #[cfg(any(windows, target_os = "macos"))]
-        [] => ExitCode::from(native::run().unwrap_or(2) as u8),
+        [] => ExitCode::from(native::run(false).unwrap_or(2) as u8),
         #[cfg(any(windows, target_os = "macos"))]
-        [a] if a == "--resident" => ExitCode::from(native::run().unwrap_or(2) as u8),
+        [a] if a == "--resident" => ExitCode::from(native::run(false).unwrap_or(2) as u8),
+        #[cfg(any(windows, target_os = "macos"))]
+        [a, v] if a == "--resident-ready" => {
+            if v != env!("CARGO_PKG_VERSION") || !self_test() { return ExitCode::from(2); }
+            ExitCode::from(native::run(true).unwrap_or(2) as u8)
+        },
         _ => { eprintln!("Usage: ko-eng-desktop [--resident|--version|--autostart-on|--autostart-off|--autostart-status]"); ExitCode::from(2) }
     }
 }

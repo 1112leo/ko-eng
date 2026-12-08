@@ -6,6 +6,7 @@ use crate::{
     download::{DownloadError, StagedUpdate},
     transaction::{TransactionError, UpdateStore},
     trial::{prepare_and_probe, wait, TrialError},
+    resident_restart::{self, RestartError},
     Error, MAX_ARTIFACT,
 };
 use semver::Version;
@@ -13,7 +14,7 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     path::Path,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     time::Duration,
 };
 
@@ -27,6 +28,14 @@ fn executable(file: &File) -> Result<(), InstallError> {
     #[cfg(windows)] { let _ = file; }
     Ok(())
 }
+const RESIDENT_APP: &str = if cfg!(windows) { "ko-eng-desktop.exe" } else { "ko-eng-desktop" };
+const RESIDENT_BACKUP: &str = if cfg!(windows) { "ko-eng-desktop.previous.exe" } else { "ko-eng-desktop.previous" };
+
+#[derive(Clone, Copy)]
+struct Layout { app: &'static str, backup: &'static str }
+const CLI: Layout = Layout { app: APP, backup: BACKUP };
+const RESIDENT: Layout = Layout { app: RESIDENT_APP, backup: RESIDENT_BACKUP };
+
 const LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -40,6 +49,7 @@ pub enum InstallError {
     Integrity(Error),
     PlatformRejected,
     Spawn,
+    Restart(RestartError),
     // Inspect the journal and backup; the operation cannot claim success.
     RecoveryFailed,
 }
@@ -82,9 +92,13 @@ fn copy_bounded(source: &Path, root: &Path) -> Result<tempfile::NamedTempFile, I
 /// Power-loss durability and hostile local file modification are outside
 /// this prototype's guarantees. The caller must provision a trusted directory.
 pub fn recover_interrupted(store: &UpdateStore) -> Result<bool, InstallError> {
+    recover_layout(store, CLI)
+}
+
+fn recover_layout(store: &UpdateStore, layout: Layout) -> Result<bool, InstallError> {
     let root = store.root();
-    let app = root.join(APP);
-    let backup = root.join(BACKUP);
+    let app = root.join(layout.app);
+    let backup = root.join(layout.backup);
     let status = store.status().map_err(InstallError::Transaction)?;
     let has_backup = exists_regular(&backup)?;
     if status.pending.is_some() {
@@ -109,14 +123,15 @@ pub fn recover_interrupted(store: &UpdateStore) -> Result<bool, InstallError> {
     Ok(status.pending.is_some() || has_backup)
 }
 
-fn replace_and_check(
+fn replace_and_probe(
     store: &UpdateStore,
     staged: &mut StagedUpdate,
     verify_platform: &impl Fn(&Path) -> io::Result<()>,
+    layout: Layout,
 ) -> Result<(), InstallError> {
     let root = store.root();
-    let app = root.join(APP);
-    let backup = root.join(BACKUP);
+    let app = root.join(layout.app);
+    let backup = root.join(layout.backup);
     // Complete the backup before ever replacing the installed executable.
     let old = copy_bounded(&app, root)?;
     drop(old.persist_noclobber(&backup).map_err(|_| InstallError::Storage)?);
@@ -139,8 +154,13 @@ fn replace_and_check(
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .spawn().map_err(|_| InstallError::Spawn)?;
     wait(&mut child, LIMIT).map_err(InstallError::Trial)?;
-    // This CLI currently exits after its restart smoke test. A persistent
-    // desktop process requires its own readiness handshake before confirmation.
+    Ok(())
+}
+
+fn replace_and_check(store: &UpdateStore, staged: &mut StagedUpdate, verify_platform: &impl Fn(&Path) -> io::Result<()>) -> Result<(), InstallError> {
+    replace_and_probe(store, staged, verify_platform, CLI)?;
+    let root = store.root();
+    let app = root.join(APP);
     let mut child = Command::new(&app).arg("--version").current_dir(root)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .spawn().map_err(|_| InstallError::Spawn)?;
@@ -174,4 +194,58 @@ pub fn install_stopped_cli(
     }
     recover_interrupted(store).map_err(|_| InstallError::RecoveryFailed)?;
     Ok(version)
+}
+
+/// A separate journal/store must be reserved for the resident executable:
+/// never use a CLI update journal for a desktop update.
+pub fn recover_stopped_resident(store: &UpdateStore) -> Result<bool, InstallError> {
+    recover_layout(store, RESIDENT)
+}
+
+/// Explicit development entrypoint. The caller must stop the old resident,
+/// prevent unrelated launches during replacement, and verify the publisher.
+/// Not wired to a scheduled update; no production verifier is available yet.
+/// On success the running new process is returned (dropping Child does not kill it).
+/// On failed startup the old executable is restored but not automatically launched.
+/// A Process/RecoveryFailed error requires manual inspection before retry.
+pub fn install_stopped_resident(
+    store: &UpdateStore,
+    staged: &mut StagedUpdate,
+    verify_platform: impl Fn(&Path) -> io::Result<()>,
+) -> Result<(Version, Child), InstallError> {
+    let app = store.root().join(RESIDENT.app);
+    if store.status().map_err(InstallError::Transaction)?.pending.is_some()
+        || exists_regular(&store.root().join(RESIDENT.backup))? {
+        return Err(InstallError::RecoveryRequired);
+    }
+    regular(&app)?;
+    verify_platform(&app).map_err(|_| InstallError::PlatformRejected)?;
+    let version = prepare_and_probe(store, staged, &verify_platform).map_err(InstallError::Trial)?;
+    if let Err(error) = replace_and_probe(store, staged, &verify_platform, RESIDENT) {
+        recover_stopped_resident(store).map_err(|_| InstallError::RecoveryFailed)?;
+        return Err(error);
+    }
+    let mut child = match resident_restart::launch(&app, &version) {
+        Ok(child) => child,
+        Err(RestartError::Process) => return Err(InstallError::RecoveryFailed),
+        Err(error) => {
+            recover_stopped_resident(store).map_err(|_| InstallError::RecoveryFailed)?;
+            return Err(InstallError::Restart(error));
+        }
+    };
+    if store.confirm(&version).is_err() {
+        // Commit may already be visible despite a subsequent sync error.
+        match store.status() {
+            Ok(status) if status.active == version && status.pending.is_none() => (),
+            _ => {
+                resident_restart::stop(&mut child).map_err(|_| InstallError::RecoveryFailed)?;
+                recover_stopped_resident(store).map_err(|_| InstallError::RecoveryFailed)?;
+                return Err(InstallError::RecoveryFailed);
+            }
+        }
+    }
+    // The commit succeeded. If cleanup fails, retain backup for the next
+    // stopped maintenance run; do not kill a successfully activated resident.
+    let _ = fs::remove_file(store.root().join(RESIDENT.backup));
+    Ok((version, child))
 }

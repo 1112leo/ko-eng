@@ -7,6 +7,7 @@ extern void ko_schedule(void);
 extern int ko_update_status(void);
 extern int ko_updates_configured(void);
 extern void ko_shutdown(void);
+extern int ko_resident_ready(void);
 
 static NSString *label(void) { return @"kr.ko-eng.resident"; }
 static NSString *agentPath(void) {
@@ -61,11 +62,13 @@ static NSString *updateLabel(void) {
 @property(nonatomic,strong) NSMenuItem *checkItem;
 @property(nonatomic,strong) NSTimer *timer;
 - (void)check:(id)sender;
+- (void)ready:(id)sender;
 - (void)toggle:(id)sender;
 - (void)quit:(id)sender;
 @end
 @implementation KoMenu
 - (void)check:(id)sender { (void)sender; ko_schedule(); }
+- (void)ready:(id)sender { (void)sender; if (!ko_resident_ready()) [NSApp terminate:nil]; else ko_schedule(); }
 - (void)toggle:(id)sender {
     (void)sender;
     int state=ko_native_autostart(-1);
@@ -92,6 +95,7 @@ int ko_native_run(void) {
         KoMenu *controller=[KoMenu new];
         NSApp.delegate=controller;
         controller.statusItem=[[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+        if (!controller.statusItem || !controller.statusItem.button) return 2;
         controller.statusItem.button.title=@"한/A";
         NSMenu *menu=[NSMenu new];
         menu.autoenablesItems=NO;
@@ -113,6 +117,7 @@ int ko_native_run(void) {
             controller.timer.tolerance=300;
             ko_schedule();
         }
+        [controller performSelector:@selector(ready:) withObject:nil afterDelay:0];
         [NSApp run];
         [controller.timer invalidate];
         return 0;
