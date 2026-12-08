@@ -28,13 +28,13 @@ fn executable(file: &File) -> Result<(), InstallError> {
     #[cfg(windows)] { let _ = file; }
     Ok(())
 }
-const RESIDENT_APP: &str = if cfg!(windows) { "ko-eng-desktop.exe" } else { "ko-eng-desktop" };
-const RESIDENT_BACKUP: &str = if cfg!(windows) { "ko-eng-desktop.previous.exe" } else { "ko-eng-desktop.previous" };
+pub const RESIDENT_APP: &str = if cfg!(windows) { "ko-eng-desktop.exe" } else { "ko-eng-desktop" };
+pub const RESIDENT_BACKUP: &str = if cfg!(windows) { "ko-eng-desktop.previous.exe" } else { "ko-eng-desktop.previous" };
 
 #[derive(Clone, Copy)]
-struct Layout { app: &'static str, backup: &'static str }
-const CLI: Layout = Layout { app: APP, backup: BACKUP };
-const RESIDENT: Layout = Layout { app: RESIDENT_APP, backup: RESIDENT_BACKUP };
+struct Layout { app: &'static str, backup: &'static str, resident: bool }
+const CLI: Layout = Layout { app: APP, backup: BACKUP, resident: false };
+const RESIDENT: Layout = Layout { app: RESIDENT_APP, backup: RESIDENT_BACKUP, resident: true };
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -43,6 +43,7 @@ pub enum InstallError {
     Storage,
     InvalidPath,
     RecoveryRequired,
+    WrongJournal,
     Transaction(TransactionError),
     Trial(TrialError),
     Download(DownloadError),
@@ -96,6 +97,7 @@ pub fn recover_interrupted(store: &UpdateStore) -> Result<bool, InstallError> {
 }
 
 fn recover_layout(store: &UpdateStore, layout: Layout) -> Result<bool, InstallError> {
+    if store.is_resident() != layout.resident { return Err(InstallError::WrongJournal); }
     let root = store.root();
     let app = root.join(layout.app);
     let backup = root.join(layout.backup);
@@ -179,6 +181,7 @@ pub fn install_stopped_cli(
     staged: &mut StagedUpdate,
     verify_platform: impl Fn(&Path) -> io::Result<()>,
 ) -> Result<Version, InstallError> {
+    if store.is_resident() { return Err(InstallError::WrongJournal); }
     let app = store.root().join(APP);
     if store.status().map_err(InstallError::Transaction)?.pending.is_some()
         || exists_regular(&store.root().join(BACKUP))? {
@@ -213,6 +216,7 @@ pub fn install_stopped_resident(
     staged: &mut StagedUpdate,
     verify_platform: impl Fn(&Path) -> io::Result<()>,
 ) -> Result<(Version, Child), InstallError> {
+    if !store.is_resident() { return Err(InstallError::WrongJournal); }
     let app = store.root().join(RESIDENT.app);
     if store.status().map_err(InstallError::Transaction)?.pending.is_some()
         || exists_regular(&store.root().join(RESIDENT.backup))? {

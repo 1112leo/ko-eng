@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{fs::{self, File, OpenOptions, TryLockError}, io::{Read, Write}, path::{Path, PathBuf}};
 
 const STATE: &str = "state.json";
+const RESIDENT_STATE: &str = "resident-state.json";
 const MAX_STATE: u64 = 16 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -96,6 +97,7 @@ fn regular_file(path: &Path) -> Result<File, TransactionError> {
 /// Caller must provide a private directory (ACL/mode and parent paths trusted).
 pub struct UpdateStore {
     root: PathBuf,
+    resident: bool,
     _lock: File,
 }
 
@@ -109,6 +111,16 @@ impl UpdateStore {
     /// Open an existing trusted local directory or initialize its journal.
     /// The baseline is the already-installed version, not a downloaded binary.
     pub fn open(root: &Path, baseline: &Version) -> Result<Self, TransactionError> {
+        Self::open_kind(root, baseline, false)
+    }
+
+    /// A distinct journal for the desktop executable, with the same exclusive
+    /// directory-wide transaction lock as the CLI installer.
+    pub fn open_resident(root: &Path, baseline: &Version) -> Result<Self, TransactionError> {
+        Self::open_kind(root, baseline, true)
+    }
+
+    fn open_kind(root: &Path, baseline: &Version, resident: bool) -> Result<Self, TransactionError> {
         stable_version(&baseline.to_string())?;
         let meta = fs::symlink_metadata(root).map_err(|_| TransactionError::Storage)?;
         if !meta.file_type().is_dir() { return Err(TransactionError::InvalidState); }
@@ -127,8 +139,8 @@ impl UpdateStore {
             Err(TryLockError::WouldBlock) => return Err(TransactionError::Busy),
             Err(_) => return Err(TransactionError::Storage),
         }
-        let store = Self { root, _lock: lock };
-        match fs::symlink_metadata(store.root.join(STATE)) {
+        let store = Self { root, resident, _lock: lock };
+        match fs::symlink_metadata(store.state_path()) {
             Ok(_) => { store.read_state()?; }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 store.write_state(&State { schema: 1, active: baseline.to_string(), active_slot: None, pending: None })?;
@@ -139,7 +151,7 @@ impl UpdateStore {
     }
 
     fn read_state(&self) -> Result<State, TransactionError> {
-        let f = regular_file(&self.root.join(STATE))?;
+        let f = regular_file(&self.state_path())?;
         let mut raw = Vec::new();
         f.take(MAX_STATE + 1).read_to_end(&mut raw).map_err(|_| TransactionError::Storage)?;
         if raw.len() as u64 > MAX_STATE { return Err(TransactionError::InvalidState); }
@@ -156,13 +168,18 @@ impl UpdateStore {
         tmp.write_all(&raw).map_err(|_| TransactionError::Storage)?;
         tmp.as_file().sync_all().map_err(|_| TransactionError::Storage)?;
         // Same-directory replacement; readers see the old or new complete journal.
-        tmp.persist(self.root.join(STATE)).map_err(|_| TransactionError::Storage)?;
+        tmp.persist(self.state_path()).map_err(|_| TransactionError::Storage)?;
         // Windows directory durability needs OS-specific installer validation.
         #[cfg(unix)]
         File::open(&self.root).and_then(|f| f.sync_all()).map_err(|_| TransactionError::Storage)?;
         Ok(())
     }
 
+    fn state_path(&self) -> PathBuf {
+        self.root.join(if self.resident { RESIDENT_STATE } else { STATE })
+    }
+
+    pub(crate) fn is_resident(&self) -> bool { self.resident }
     pub(crate) fn root(&self) -> &Path { &self.root }
 
     pub fn status(&self) -> Result<Status, TransactionError> {
@@ -280,6 +297,20 @@ mod tests {
         assert_eq!(store.status().unwrap().active, version(1));
         store.recover().unwrap();
         assert!(matches!(store.prepare(&mut candidate(2)), Err(TransactionError::Integrity(_))));
+    }
+
+    #[test]
+    fn resident_and_cli_journals_are_separate_but_lock_is_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = UpdateStore::open(dir.path(), &version(1)).unwrap();
+        assert!(matches!(UpdateStore::open_resident(dir.path(), &version(2)), Err(TransactionError::Busy)));
+        cli.prepare(&mut candidate(3)).unwrap();
+        drop(cli);
+        let resident = UpdateStore::open_resident(dir.path(), &version(2)).unwrap();
+        assert_eq!(resident.status().unwrap(), Status { active: version(2), pending: None });
+        drop(resident);
+        let cli = UpdateStore::open(dir.path(), &version(1)).unwrap();
+        assert_eq!(cli.status().unwrap(), Status { active: version(1), pending: Some(version(3)) });
     }
 
     #[test]
