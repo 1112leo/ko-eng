@@ -52,7 +52,8 @@ fn bounded(mut reader: impl Read, max: usize) -> Result<Vec<u8>, DownloadError> 
     Ok(data)
 }
 
-pub(crate) fn stage(asset: VerifiedAsset, mut reader: impl Read) -> Result<StagedUpdate, DownloadError> {
+/// Stage an already signature-verified asset from an offline or online reader.
+pub fn stage(asset: VerifiedAsset, mut reader: impl Read) -> Result<StagedUpdate, DownloadError> {
     let mut file = tempfile::tempfile().map_err(|_| DownloadError::Storage)?;
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 16 * 1024];

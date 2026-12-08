@@ -43,7 +43,7 @@ impl Slot {
     }
     fn verify(&self, reader: impl Read) -> Result<(), TransactionError> {
         let asset = VerifiedAsset {
-            version: self.version()?, filename: self.filename(),
+            version: self.version()?, target: String::new(), filename: self.filename(),
             bytes: self.bytes, digest: self.digest,
         };
         asset.verify(reader).map_err(TransactionError::Integrity)
@@ -163,6 +163,8 @@ impl UpdateStore {
         Ok(())
     }
 
+    pub(crate) fn root(&self) -> &Path { &self.root }
+
     pub fn status(&self) -> Result<Status, TransactionError> {
         let s = self.read_state()?;
         Ok(Status { active: stable_version(&s.active)?, pending: s.pending.as_ref().map(Slot::version).transpose()? })
@@ -233,7 +235,7 @@ mod tests {
     fn candidate(n: u64) -> StagedUpdate {
         let bytes = b"test payload";
         let asset = VerifiedAsset {
-            version: version(n), filename: "fixture.bin".into(),
+            version: version(n), target: crate::trial::host_target(), filename: "fixture.bin".into(),
             bytes: bytes.len() as u64, digest: Sha256::digest(bytes).into(),
         };
         stage(asset, Cursor::new(bytes)).unwrap()

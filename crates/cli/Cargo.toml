@@ -5,3 +5,10 @@ edition.workspace = true
 
 [dependencies]
 ko-eng-core = { path = "../core" }
+
+[dev-dependencies]
+ko-eng-update = { path = "../update" }
+ed25519-dalek = "2"
+sha2 = "0.10"
+semver = "1"
+tempfile = "3"

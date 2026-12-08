@@ -1,6 +1,7 @@
-//! Fail-closed release verification and bounded staging. No process execution.
+//! Fail-closed release verification and bounded staging. Trial execution is opt-in and requires a platform policy.
 pub mod download;
 pub mod transaction;
+pub mod trial;
 use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
 use serde::Deserialize;
@@ -21,9 +22,10 @@ struct Manifest { schema:u32, version:String, assets:Vec<Asset> }
 struct Asset { target:String, filename:String, bytes:u64, sha256:String }
 
 /// Only a verified, newer artifact for the requested target can be selected.
-pub struct VerifiedAsset { version:Version, filename:String, bytes:u64, digest:[u8;32] }
+pub struct VerifiedAsset { version:Version, target:String, filename:String, bytes:u64, digest:[u8;32] }
 impl VerifiedAsset {
  pub fn version(&self)->&Version{&self.version}
+ pub fn target(&self)->&str{&self.target}
  pub fn filename(&self)->&str{&self.filename}
  pub fn bytes(&self)->u64{self.bytes}
  /// Verify bytes as a stream with bounded memory; never installs or executes.
@@ -65,7 +67,7 @@ pub fn select(manifest:&[u8],signature:&[u8;64],trusted_key:&[u8;32],installed:&
  if asset.filename.is_empty()||asset.filename.starts_with('.')||!asset.filename.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'.'|b'_'|b'-')){return Err(Error::Manifest);}
  if asset.bytes==0||asset.bytes>MAX_ARTIFACT{return Err(Error::Size);}
  let digest=hex_digest(&asset.sha256)?;
- Ok(Some(VerifiedAsset{version,filename:asset.filename,bytes:asset.bytes,digest}))
+ Ok(Some(VerifiedAsset{version,target:asset.target,filename:asset.filename,bytes:asset.bytes,digest}))
 }
 #[cfg(test)]
 mod tests{
