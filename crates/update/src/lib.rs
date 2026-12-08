@@ -6,6 +6,8 @@ pub mod trial;
 pub mod standalone_install;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod resident_restart;
+#[cfg(any(windows, target_os = "macos"))]
+pub mod parent_ipc;
 #[cfg(windows)]
 pub use standalone_install as windows_install;
 use ed25519_dalek::{Signature, VerifyingKey};

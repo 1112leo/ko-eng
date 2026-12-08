@@ -1,6 +1,8 @@
 //! Local cooperative lifecycle locks. No background thread, timer, or external dependency.
 //! Trust boundary: the current user's private data directory and cooperating binaries.
 //! This is not a sandbox or authentication against another process of the same user.
+pub mod stop_ipc;
+
 use std::{fs::{self, File, OpenOptions, TryLockError}, io, path::{Path, PathBuf}};
 
 pub fn user_data_dir() -> io::Result<PathBuf> {

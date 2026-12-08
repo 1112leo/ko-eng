@@ -11,6 +11,17 @@ fn decode_key(raw: &str) -> Option<[u8;32]> {
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(all(debug_assertions, any(windows, target_os = "macos")))]
+    if let [command, pid, version] = args.as_slice() {
+        if command != "--handoff-probe" { return ExitCode::from(2); }
+        let (Ok(pid), Ok(version)) = (pid.parse::<u32>(), Version::parse(version)) else { return ExitCode::from(2); };
+        if version.to_string() != env!("CARGO_PKG_VERSION") { return ExitCode::from(2); }
+        return match ko_eng_update::parent_ipc::ParentExit::open(pid)
+            .and_then(|parent| ko_eng_update::standalone_install::probe_parent_handoff(parent, &version)) {
+            Ok(_child) => ExitCode::SUCCESS,
+            Err(e) => { eprintln!("Handoff probe failed: {e}"); ExitCode::from(2) }
+        };
+    }
     let [command, version] = args.as_slice() else { return ExitCode::from(2); };
     if command!="--check" { return ExitCode::from(2); }
     let Ok(installed)=Version::parse(version) else { return ExitCode::from(2); };

@@ -16,6 +16,8 @@ mod native {
     static READY_MODE: AtomicBool = AtomicBool::new(false);
     static READY_SENT: AtomicBool = AtomicBool::new(false);
 
+    #[cfg(debug_assertions)]
+    static HANDOFF_PROBE: AtomicBool = AtomicBool::new(false);
     static UPDATE: AtomicI32 = AtomicI32::new(-1);
 
     struct Worker {
@@ -33,6 +35,8 @@ mod native {
     extern "C" {
         fn ko_native_run() -> i32;
         fn ko_native_autostart(action: i32) -> i32;
+        #[cfg(debug_assertions)]
+        fn ko_native_request_quit() -> i32;
     }
 
     pub fn autostart(action: i32) -> i32 { unsafe { ko_native_autostart(action) } }
@@ -52,6 +56,40 @@ mod native {
         Ok(result)
     }
 
+    #[cfg(debug_assertions)]
+    pub fn run_handoff_probe() -> io::Result<i32> {
+        HANDOFF_PROBE.store(true, Ordering::Release);
+        run(false)
+    }
+
+    // Called only for an actual handoff; no listener or waiter in normal idle.
+    #[cfg(debug_assertions)]
+    fn start_handoff_probe() {
+        let result = thread::Builder::new().name("handoff-probe".into()).spawn(|| {
+            let result = (|| -> io::Result<()> {
+                let mut command = worker_command()?;
+                command.arg("--handoff-probe").arg(std::process::id().to_string())
+                    .arg(env!("CARGO_PKG_VERSION")).stdout(Stdio::piped());
+                let mut child = command.spawn()?;
+                let request = child.stdout.take().ok_or_else(|| io::Error::other("missing handoff pipe"))
+                    .and_then(ko_eng_lifecycle::stop_ipc::read_stop);
+                if let Err(e) = request {
+                    stop_child(&mut child);
+                    return Err(e);
+                }
+                // The updater owns the startup gate and waits for this process.
+                // Do not add it to WORKER: ordinary shutdown cancels only checks.
+                if unsafe { ko_native_request_quit() } == 0 {
+                    stop_child(&mut child);
+                    return Err(io::Error::other("native quit request failed"));
+                }
+                Ok(())
+            })();
+            if result.is_err() { UPDATE.store(2, Ordering::Release); }
+        });
+        if result.is_err() { UPDATE.store(2, Ordering::Release); }
+    }
+
     fn write_ready(mut out: impl io::Write, version: &str) -> io::Result<()> {
         writeln!(out, "KO-ENG READY {version}")?;
         out.flush()
@@ -62,7 +100,14 @@ mod native {
     #[no_mangle]
     pub extern "C" fn ko_resident_ready() -> i32 {
         if !READY_MODE.load(Ordering::Acquire) {
-            if !READY_SENT.swap(true, Ordering::AcqRel) { ko_schedule(); }
+            if !READY_SENT.swap(true, Ordering::AcqRel) {
+                #[cfg(debug_assertions)]
+                if HANDOFF_PROBE.load(Ordering::Acquire) {
+                    start_handoff_probe();
+                    return 1;
+                }
+                ko_schedule();
+            }
             return 1;
         }
         if READY_SENT.swap(true, Ordering::AcqRel) { return 1; }
@@ -109,20 +154,23 @@ mod native {
         }
     }
 
-    fn spawn_worker() -> io::Result<Child> {
+    fn worker_command() -> io::Result<Command> {
         let exe = std::env::current_exe()?;
         let worker = exe.with_file_name(if cfg!(windows) { "ko-eng-updater.exe" } else { "ko-eng-updater" });
         if !fs::symlink_metadata(&worker)?.file_type().is_file() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid worker"));
         }
         let mut cmd = Command::new(worker);
-        cmd.arg("--check").arg(env!("CARGO_PKG_VERSION"))
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)] {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
         }
-        cmd.spawn()
+        Ok(cmd)
+    }
+
+    fn spawn_worker() -> io::Result<Child> {
+        worker_command()?.arg("--check").arg(env!("CARGO_PKG_VERSION")).spawn()
     }
 
     #[no_mangle]
@@ -217,6 +265,8 @@ fn main() -> ExitCode {
         [] => ExitCode::from(native::run(false).unwrap_or(2) as u8),
         #[cfg(any(windows, target_os = "macos"))]
         [a] if a == "--resident" => ExitCode::from(native::run(false).unwrap_or(2) as u8),
+        #[cfg(all(debug_assertions, any(windows, target_os = "macos")))]
+        [a] if a == "--resident-handoff-probe" => ExitCode::from(native::run_handoff_probe().unwrap_or(2) as u8),
         #[cfg(any(windows, target_os = "macos"))]
         [a, v] if a == "--resident-ready" => {
             if v != env!("CARGO_PKG_VERSION") || !self_test() { return ExitCode::from(2); }

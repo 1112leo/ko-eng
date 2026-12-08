@@ -314,3 +314,30 @@ pub fn install_exclusive_resident(
         }
     }
 }
+
+/// Bind the exclusive install transaction to the original parent process's
+/// private shutdown channel. Production callers must still supply a real
+/// publisher verification policy; the check worker does not call this yet.
+pub fn install_from_parent(
+    store: &UpdateStore,
+    staged: &mut StagedUpdate,
+    parent: crate::parent_ipc::ParentExit,
+    output: impl io::Write,
+    verify_platform: impl Fn(&Path) -> io::Result<()>,
+) -> Result<HandoffOutcome, HandoffError> {
+    install_exclusive_resident(store, staged, || parent.request(output), verify_platform)
+}
+
+/// Explicit debug-only IPC smoke test; no download, replacement, or signing
+/// bypass. Restart only the sibling developer binary of the same version.
+#[cfg(debug_assertions)]
+pub fn probe_parent_handoff(parent: crate::parent_ipc::ParentExit, version: &Version) -> io::Result<Child> {
+    let dir = ko_eng_lifecycle::user_data_dir()?;
+    let gate = ko_eng_lifecycle::Handoff::begin(&dir)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "handoff already active"))?;
+    let app = std::env::current_exe()?.with_file_name(RESIDENT_APP);
+    regular(&app).map_err(|_| io::Error::other("missing developer resident"))?;
+    parent.request(io::stdout().lock())?;
+    if !gate.stopped()? { return Err(io::Error::other("resident still owns lock")); }
+    resident_restart::launch(&app, version).map_err(|e| io::Error::other(format!("restart failed: {e:?}")))
+}

@@ -19,6 +19,12 @@ static BOOL ready_posted;
 static unsigned tray_attempts;
 static UINT taskbar_created;
 static NOTIFYICONDATAW icon;
+static PVOID volatile resident_window;
+
+int ko_native_request_quit(void) {
+    HWND wnd = (HWND)InterlockedCompareExchangePointer(&resident_window,NULL,NULL);
+    return wnd && PostMessageW(wnd,WM_CLOSE,0,0);
+}
 
 static const wchar_t *run_key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 static const wchar_t *value_name = L"ko-eng";
@@ -126,6 +132,7 @@ static LRESULT CALLBACK window_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp==TRAY_RETRY) ensure_tray(wnd);
             return 0;
         case WM_DESTROY:
+            InterlockedExchangePointer(&resident_window,NULL);
             KillTimer(wnd,TRAY_RETRY);
             ko_shutdown();
             Shell_NotifyIconW(NIM_DELETE,&icon);
@@ -143,6 +150,7 @@ int ko_native_run(void) {
     if (!RegisterClassW(&cls)) return 2;
     HWND wnd = CreateWindowExW(0,cls.lpszClassName,L"ko-eng",WS_OVERLAPPED,0,0,0,0,NULL,NULL,instance,NULL);
     if (!wnd) return 2;
+    InterlockedExchangePointer(&resident_window,wnd);
     taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     icon.cbSize = sizeof(icon);
     icon.hWnd = wnd;

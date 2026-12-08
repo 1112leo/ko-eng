@@ -3,11 +3,17 @@
 #include <mach-o/dyld.h>
 #include <stdlib.h>
 #include <string.h>
+#import <dispatch/dispatch.h>
 extern void ko_schedule(void);
 extern int ko_update_status(void);
 extern int ko_updates_configured(void);
 extern void ko_shutdown(void);
 extern int ko_resident_ready(void);
+
+int ko_native_request_quit(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+    return 1;
+}
 
 static NSString *label(void) { return @"kr.ko-eng.resident"; }
 static NSString *agentPath(void) {
