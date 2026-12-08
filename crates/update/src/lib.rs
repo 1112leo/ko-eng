@@ -49,7 +49,7 @@ impl VerifiedAsset {
  }
 }
 fn hex_digest(s:&str)->Result<[u8;32],Error>{
- if s.len()!=64||!s.is_ascii(){return Err(Error::Hash);}
+ if s.len()!=64||!s.bytes().all(|b| b.is_ascii_hexdigit()){return Err(Error::Hash);}
  let mut result=[0u8;32];
  for (i,b) in result.iter_mut().enumerate(){*b=u8::from_str_radix(&s[i*2..i*2+2],16).map_err(|_|Error::Hash)?;}
  Ok(result)
@@ -80,6 +80,7 @@ mod tests{
  fn manifest(version:&str)->Vec<u8>{
   format!(r#"{{"schema":1,"version":"{}","assets":[{{"target":"windows-x86_64","filename":"ko-eng.exe","bytes":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}}]}}"#,version).into_bytes()
  }
+ #[test]fn strict_digest(){assert!(hex_digest(&"+1".repeat(32)).is_err());assert_eq!(hex_digest(&"ab".repeat(32)).unwrap(),[0xab;32]);}
  #[test]fn checks(){
   let k=SigningKey::from_bytes(&[7;32]); // fixture only
   let raw=manifest("0.0.2");let sig=k.sign(&raw).to_bytes();let pk=k.verifying_key().to_bytes();

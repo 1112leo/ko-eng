@@ -3,7 +3,7 @@ use semver::Version;
 use std::process::ExitCode;
 
 fn decode_key(raw: &str) -> Option<[u8;32]> {
-    if raw.len()!=64 || !raw.is_ascii() { return None; }
+    if raw.len()!=64 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
     let mut key=[0;32];
     for (i,b) in key.iter_mut().enumerate() { *b=u8::from_str_radix(&raw[i*2..i*2+2],16).ok()?; }
     Some(key)
@@ -32,5 +32,6 @@ mod tests {
         assert_eq!(decode_key(&"ab".repeat(32)),Some([0xab;32]));
         assert_eq!(decode_key("invalid"),None);
         assert_eq!(decode_key(&"zz".repeat(32)),None);
+        assert_eq!(decode_key(&"+1".repeat(32)),None);
     }
 }

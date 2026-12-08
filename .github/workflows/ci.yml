@@ -17,3 +17,12 @@ jobs:
       - run: rustup update stable
       - run: cargo test --workspace --all-features
       - run: cargo build --workspace --all-features --release
+      - name: Report release binary sizes and desktop runtime dependency graph
+        shell: pwsh
+        run: |
+          $suffix = if ($IsWindows) { ".exe" } else { "" }
+          foreach ($name in @("ko-eng", "ko-eng-desktop", "ko-eng-updater")) {
+            $file = Get-Item "target/release/$name$suffix"
+            Write-Host "$name : $($file.Length) bytes"
+          }
+          cargo tree -p ko-eng-desktop -e normal

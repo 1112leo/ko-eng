@@ -5,22 +5,27 @@
 #include <wchar.h>
 extern void ko_schedule(void);
 extern int ko_update_status(void);
+extern int ko_updates_configured(void);
+extern void ko_shutdown(void);
 
 #define TRAY (WM_APP+1)
 #define CHECK 101
 #define STARTUP 102
 #define QUIT 103
 #define TIMER 1
+#define TRAY_RETRY 2
+static unsigned tray_attempts;
 static UINT taskbar_created;
 static NOTIFYICONDATAW icon;
 
 static const wchar_t *run_key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 static const wchar_t *value_name = L"ko-eng";
 static int command(wchar_t *out, size_t cap) {
-    wchar_t path[32768];
-    DWORD n = GetModuleFileNameW(NULL, path, 32768);
-    if (!n || n >= 32768 || n + 15 >= cap) return 0;
-    return swprintf(out, cap, L"\"%ls\" --resident", path) > 0;
+    wchar_t path[260];
+    DWORD n = GetModuleFileNameW(NULL, path, 260);
+    if (!n || n >= 260) return 0;
+    int written = swprintf(out, cap, L"\"%ls\" --resident", path);
+    return written > 0 && (size_t)written < cap;
 }
 // Returns 1 registered, 0 not registered, -1 error. No machine-wide registration.
 int ko_native_autostart(int action) {
@@ -51,8 +56,8 @@ int ko_native_autostart(int action) {
     RegCloseKey(key);
     if (error == ERROR_FILE_NOT_FOUND) return 0;
     if (error != ERROR_SUCCESS || type != REG_SZ || bytes < sizeof(wchar_t) || bytes % sizeof(wchar_t) || bytes > sizeof(actual)) return -1;
-    actual[259] = 0;
-    actual[bytes/sizeof(wchar_t)-1] = 0;
+    size_t count = bytes / sizeof(wchar_t);
+    if (actual[count-1] != 0 || wcslen(actual) != count-1) return -1;
     return command(desired,260) && wcscmp(actual,desired)==0 ? 1 : 0;
 }
 
@@ -70,7 +75,7 @@ static void menu(HWND wnd) {
     HMENU m = CreatePopupMenu();
     if (!m) return;
     AppendMenuW(m, MF_STRING|MF_GRAYED, 0, update_label());
-    AppendMenuW(m, MF_STRING, CHECK, L"Check for updates");
+    AppendMenuW(m, MF_STRING | ((!ko_updates_configured() || ko_update_status()==3) ? MF_GRAYED : 0), CHECK, L"Check for updates");
     int registered = ko_native_autostart(-1);
     AppendMenuW(m, MF_STRING | (registered==1 ? MF_CHECKED : 0) | (registered<0 ? MF_GRAYED : 0), STARTUP, L"Start at login");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
@@ -86,9 +91,22 @@ static void menu(HWND wnd) {
         MessageBoxW(wnd,L"Could not change login startup registration.",L"ko-eng",MB_OK|MB_ICONERROR);
     if (cmd==QUIT) DestroyWindow(wnd);
 }
+static BOOL ensure_tray(HWND wnd) {
+    if (Shell_NotifyIconW(NIM_ADD,&icon) || Shell_NotifyIconW(NIM_MODIFY,&icon)) {
+        KillTimer(wnd,TRAY_RETRY);
+        tray_attempts=0;
+        return TRUE;
+    }
+    if (++tray_attempts>=20 || !SetTimer(wnd,TRAY_RETRY,3000,NULL)) {
+        DestroyWindow(wnd);
+        return FALSE;
+    }
+    return TRUE;
+}
 static LRESULT CALLBACK window_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (taskbar_created && msg==taskbar_created) {
-        Shell_NotifyIconW(NIM_ADD,&icon);
+        tray_attempts=0;
+        ensure_tray(wnd);
         return 0;
     }
     switch(msg) {
@@ -97,9 +115,12 @@ static LRESULT CALLBACK window_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_TIMER:
             if (wp==TIMER) ko_schedule();
+            if (wp==TRAY_RETRY) ensure_tray(wnd);
             return 0;
         case WM_DESTROY:
             KillTimer(wnd,TIMER);
+            KillTimer(wnd,TRAY_RETRY);
+            ko_shutdown();
             Shell_NotifyIconW(NIM_DELETE,&icon);
             PostQuitMessage(0);
             return 0;
@@ -123,9 +144,11 @@ int ko_native_run(void) {
     icon.uCallbackMessage = TRAY;
     icon.hIcon = LoadIconW(NULL,IDI_APPLICATION);
     wcscpy(icon.szTip,L"ko-eng");
-    Shell_NotifyIconW(NIM_ADD,&icon);
-    if (!SetTimer(wnd,TIMER,6*60*60*1000,NULL)) { DestroyWindow(wnd); return 2; }
-    ko_schedule();
+    if (!ensure_tray(wnd)) return 2;
+    if (ko_updates_configured()) {
+        if (!SetTimer(wnd,TIMER,6*60*60*1000,NULL)) { DestroyWindow(wnd); return 2; }
+        ko_schedule();
+    }
     MSG message;
     BOOL result;
     while ((result=GetMessageW(&message,NULL,0,0))>0) { TranslateMessage(&message); DispatchMessageW(&message); }

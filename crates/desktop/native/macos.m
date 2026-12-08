@@ -2,8 +2,11 @@
 #import <Foundation/Foundation.h>
 #include <mach-o/dyld.h>
 #include <stdlib.h>
+#include <string.h>
 extern void ko_schedule(void);
 extern int ko_update_status(void);
+extern int ko_updates_configured(void);
+extern void ko_shutdown(void);
 
 static NSString *label(void) { return @"kr.ko-eng.resident"; }
 static NSString *agentPath(void) {
@@ -25,13 +28,13 @@ int ko_native_autostart(int action) {
         NSFileManager *fm=[NSFileManager defaultManager];
         if (action==0) {
             if (![fm fileExistsAtPath:path]) return 0;
-            return [fm removeItemAtPath:path error:nil] ? 0 : -1;
+            return [fm removeItemAtPath:path error:NULL] ? 0 : -1;
         }
         NSString *exe=executablePath();
         if (!exe || ![exe isAbsolutePath]) return -1;
         NSArray *arguments=@[exe,@"--resident"];
         if (action==1) {
-            if (![fm createDirectoryAtPath:[path stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil]) return -1;
+            if (![fm createDirectoryAtPath:[path stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:NULL]) return -1;
             NSDictionary *config=@{@"Label":label(),@"ProgramArguments":arguments,@"RunAtLoad":@YES,@"KeepAlive":@NO,@"LimitLoadToSessionType":@"Aqua"};
             return [config writeToFile:path atomically:YES] ? 1 : -1;
         }
@@ -51,10 +54,11 @@ static NSString *updateLabel(void) {
         default: return @"Updates: not checked";
     }
 }
-@interface KoMenu : NSObject <NSMenuDelegate>
+@interface KoMenu : NSObject <NSMenuDelegate, NSApplicationDelegate>
 @property(nonatomic,strong) NSStatusItem *statusItem;
 @property(nonatomic,strong) NSMenuItem *startupItem;
 @property(nonatomic,strong) NSMenuItem *updateItem;
+@property(nonatomic,strong) NSMenuItem *checkItem;
 @property(nonatomic,strong) NSTimer *timer;
 - (void)check:(id)sender;
 - (void)toggle:(id)sender;
@@ -70,10 +74,12 @@ static NSString *updateLabel(void) {
         [alert runModal];
     }
 }
-- (void)quit:(id)sender { (void)sender; [self.timer invalidate]; [NSApp terminate:nil]; }
+- (void)quit:(id)sender { (void)sender; [NSApp terminate:nil]; }
+- (void)applicationWillTerminate:(NSNotification *)note { (void)note; [self.timer invalidate]; ko_shutdown(); }
 - (void)menuWillOpen:(NSMenu *)menu {
     (void)menu;
     self.updateItem.title=updateLabel();
+    self.checkItem.enabled=ko_updates_configured() && ko_update_status()!=3;
     int state=ko_native_autostart(-1);
     self.startupItem.state=state==1?NSControlStateValueOn:NSControlStateValueOff;
     self.startupItem.enabled=state>=0;
@@ -84,6 +90,7 @@ int ko_native_run(void) {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         KoMenu *controller=[KoMenu new];
+        NSApp.delegate=controller;
         controller.statusItem=[[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
         controller.statusItem.button.title=@"한/A";
         NSMenu *menu=[NSMenu new];
@@ -93,15 +100,19 @@ int ko_native_run(void) {
         controller.updateItem.enabled=NO;
         [menu addItem:controller.updateItem];
         NSMenuItem *check=[[NSMenuItem alloc] initWithTitle:@"Check for updates" action:@selector(check:) keyEquivalent:@""];
-        check.target=controller; [menu addItem:check];
+        check.target=controller; controller.checkItem=check;
+        check.enabled=ko_updates_configured(); [menu addItem:check];
         controller.startupItem=[[NSMenuItem alloc] initWithTitle:@"Start at login" action:@selector(toggle:) keyEquivalent:@""];
         controller.startupItem.target=controller; [menu addItem:controller.startupItem];
         [menu addItem:[NSMenuItem separatorItem]];
         NSMenuItem *quit=[[NSMenuItem alloc] initWithTitle:@"Quit ko-eng" action:@selector(quit:) keyEquivalent:@"q"];
         quit.target=controller; [menu addItem:quit];
         controller.statusItem.menu=menu;
-        controller.timer=[NSTimer scheduledTimerWithTimeInterval:21600 target:controller selector:@selector(check:) userInfo:nil repeats:YES];
-        ko_schedule();
+        if (ko_updates_configured()) {
+            controller.timer=[NSTimer scheduledTimerWithTimeInterval:21600 target:controller selector:@selector(check:) userInfo:nil repeats:YES];
+            controller.timer.tolerance=300;
+            ko_schedule();
+        }
         [NSApp run];
         [controller.timer invalidate];
         return 0;

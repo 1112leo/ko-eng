@@ -14,3 +14,5 @@ Rust-first, native-first, event-driven. Electron/Tauri/WebView/Node/Python 상�
 - Windows: Win32, macOS: AppKit/CoreGraphics. OS별 권한·IME 호환성을 실제 기기에서 검증.
 - 입력 원문 및 클립보드 내용 로깅/전송/영구저장 금지. 비밀번호 및 보안 입력에는 접근하지 않음. 사용자 설정에서 즉시 종료 가능.
 - 초기 공통 Rust 변환은 자체 구현이며 kokey 소스는 복사하지 않음. 외부 사전 도입 전 라이선스 검토.
+
+기반 동결 전 [FOUNDATION.md](FOUNDATION.md)의 검증 및 릴리스 차단 조건을 확인한다. 성능 수치는 실측 없이 달성했다고 표시하지 않는다.

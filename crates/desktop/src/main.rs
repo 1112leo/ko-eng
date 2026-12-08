@@ -9,10 +9,23 @@ fn self_test() -> bool {
 #[cfg(any(windows, target_os = "macos"))]
 mod native {
     use std::{fs::{self, File, OpenOptions, TryLockError}, io, path::PathBuf,
-        process::{Command, Stdio}, sync::atomic::{AtomicI32, Ordering}, thread};
+        process::{Child, Command, Stdio}, sync::{atomic::{AtomicI32, Ordering}, mpsc, Mutex},
+        thread::{self, JoinHandle}, time::{Duration, Instant}};
 
     // -1 unknown/not yet checked, 0 current, 1 available, 2 failure, 3 busy, 4 unconfigured.
     static UPDATE: AtomicI32 = AtomicI32::new(-1);
+
+    struct Worker {
+        cancel: mpsc::Sender<()>,
+        join: JoinHandle<()>,
+    }
+    static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
+    const CHECK_LIMIT: Duration = Duration::from_secs(150);
+
+    fn configured() -> bool {
+        option_env!("KO_ENG_UPDATE_PUBLIC_KEY")
+            .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
 
     extern "C" {
         fn ko_native_run() -> i32;
@@ -29,6 +42,22 @@ mod native {
         let root = root.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "user data directory"))?;
         if !root.is_absolute() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "absolute data directory required")); }
         let dir = root.join("ko-eng");
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true).mode(0o700).create(&dir)?;
+            let m = fs::symlink_metadata(&dir)?;
+            if !m.file_type().is_dir() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "unsafe data directory"));
+            }
+            // Existing user-owned application directories may have been created
+            // with a permissive default umask. Do not leave shared write access.
+            if m.permissions().mode() & 0o077 != 0 {
+                fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+            }
+        }
+        #[cfg(windows)]
         fs::create_dir_all(&dir)?;
         if !fs::symlink_metadata(&dir)?.file_type().is_dir() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "unsafe data directory"));
@@ -54,35 +83,130 @@ mod native {
 
     pub fn run() -> io::Result<i32> {
         let Some(_lock) = instance_lock()? else { return Ok(0); };
-        Ok(unsafe { ko_native_run() })
+        let result = unsafe { ko_native_run() };
+        ko_shutdown();
+        Ok(result)
     }
 
     #[no_mangle]
-    pub extern "C" fn ko_update_status() -> i32 { UPDATE.load(Ordering::Relaxed) }
+    pub extern "C" fn ko_updates_configured() -> i32 { i32::from(configured()) }
+
+    #[no_mangle]
+    pub extern "C" fn ko_update_status() -> i32 {
+        if !configured() { 4 } else { UPDATE.load(Ordering::Acquire) }
+    }
+
+    fn stop_child(child: &mut Child) {
+        if child.kill().is_ok() {
+            let _ = child.wait();
+        } else {
+            let _ = child.try_wait();
+        }
+    }
+
+    // The only short-interval wait is while a real worker is running.
+    // Cancellation wakes it immediately; no idle thread or periodic polling.
+    fn wait_worker(mut child: Child, cancel: mpsc::Receiver<()>, limit: Duration) -> i32 {
+        let start = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return status.code().unwrap_or(2),
+                Ok(None) => (),
+                Err(_) => { stop_child(&mut child); return 2; }
+            }
+            if start.elapsed() >= limit {
+                stop_child(&mut child);
+                return 2;
+            }
+            match cancel.recv_timeout(Duration::from_millis(250)) {
+                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    stop_child(&mut child);
+                    return 2;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => (),
+            }
+        }
+    }
+
+    fn spawn_worker() -> io::Result<Child> {
+        let exe = std::env::current_exe()?;
+        let worker = exe.with_file_name(if cfg!(windows) { "ko-eng-updater.exe" } else { "ko-eng-updater" });
+        if !fs::symlink_metadata(&worker)?.file_type().is_file() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid worker"));
+        }
+        let mut cmd = Command::new(worker);
+        cmd.arg("--check").arg(env!("CARGO_PKG_VERSION"))
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(windows)] {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        cmd.spawn()
+    }
 
     #[no_mangle]
     pub extern "C" fn ko_schedule() {
-        if UPDATE.swap(3, Ordering::AcqRel) == 3 { return; }
-        // Run only during explicit update checks; no persistent worker/thread.
-        let result = thread::Builder::new().name("update-check".into()).spawn(|| {
-            let status = (|| -> io::Result<i32> {
-                let exe = std::env::current_exe()?;
-                let worker = exe.with_file_name(if cfg!(windows) { "ko-eng-updater.exe" } else { "ko-eng-updater" });
-                if !fs::symlink_metadata(&worker)?.file_type().is_file() {
-                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid worker"));
-                }
-                let mut cmd = Command::new(worker);
-                cmd.arg("--check").arg(env!("CARGO_PKG_VERSION"))
-                    .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-                #[cfg(windows)] {
-                    use std::os::windows::process::CommandExt;
-                    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-                }
-                Ok(cmd.status()?.code().unwrap_or(2))
-            })().unwrap_or(2);
+        if !configured() { return; }
+        let Ok(mut slot) = WORKER.lock() else { return; };
+        if slot.as_ref().is_some_and(|w| !w.join.is_finished()) { return; }
+        if let Some(worker) = slot.take() { let _ = worker.join.join(); }
+        let (cancel, receiver) = mpsc::channel();
+        UPDATE.store(3, Ordering::Release);
+        let result = thread::Builder::new().name("update-check".into()).spawn(move || {
+            let status = spawn_worker().map(|child| wait_worker(child, receiver, CHECK_LIMIT)).unwrap_or(2);
             UPDATE.store(match status { 0 | 1 | 4 => status, _ => 2 }, Ordering::Release);
         });
-        if result.is_err() { UPDATE.store(2, Ordering::Release); }
+        match result {
+            Ok(join) => *slot = Some(Worker { cancel, join }),
+            Err(_) => UPDATE.store(2, Ordering::Release),
+        }
+    }
+
+    #[no_mangle]
+    pub extern "C" fn ko_shutdown() {
+        if let Ok(mut slot) = WORKER.lock() {
+            if let Some(worker) = slot.take() {
+                let _ = worker.cancel.send(());
+                let _ = worker.join.join();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn configuration_without_key_does_not_spawn() {
+            if configured() { return; }
+            ko_schedule();
+            assert_eq!(ko_update_status(), 4);
+            assert!(WORKER.lock().unwrap().is_none());
+        }
+
+        #[test]
+        fn child_status_is_reaped() {
+            let child = Command::new(std::env::current_exe().unwrap())
+                .arg("--list").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            let (_sender, receiver) = mpsc::channel();
+            assert_eq!(wait_worker(child, receiver, Duration::from_secs(10)), 0);
+        }
+
+        #[test]
+        #[ignore = "only used as a subprocess fixture"]
+        fn cancellation_fixture() {
+            thread::sleep(Duration::from_secs(15));
+        }
+
+        #[test]
+        fn active_child_is_cancelled() {
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "native::tests::cancellation_fixture"])
+                .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            let (sender, receiver) = mpsc::channel();
+            sender.send(()).unwrap();
+            assert_eq!(wait_worker(child, receiver, Duration::from_secs(10)), 2);
+        }
     }
 }
 
