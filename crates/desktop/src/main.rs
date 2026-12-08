@@ -8,7 +8,7 @@ fn self_test() -> bool {
 
 #[cfg(any(windows, target_os = "macos"))]
 mod native {
-    use std::{fs::{self, File, OpenOptions, TryLockError}, io, path::PathBuf,
+    use std::{fs, io,
         process::{Child, Command, Stdio}, sync::{atomic::{AtomicBool, AtomicI32, Ordering}, mpsc, Mutex},
         thread::{self, JoinHandle}, time::{Duration, Instant}};
 
@@ -37,55 +37,14 @@ mod native {
 
     pub fn autostart(action: i32) -> i32 { unsafe { ko_native_autostart(action) } }
 
-    fn data_dir() -> io::Result<PathBuf> {
-        #[cfg(windows)]
-        let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-        #[cfg(target_os = "macos")]
-        let root = std::env::var_os("HOME").map(|p| PathBuf::from(p).join("Library/Application Support"));
-        let root = root.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "user data directory"))?;
-        if !root.is_absolute() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "absolute data directory required")); }
-        let dir = root.join("ko-eng");
-        #[cfg(target_os = "macos")]
-        {
-            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-            let mut builder = fs::DirBuilder::new();
-            builder.recursive(true).mode(0o700).create(&dir)?;
-            let m = fs::symlink_metadata(&dir)?;
-            if !m.file_type().is_dir() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "unsafe data directory"));
-            }
-            // Existing user-owned application directories may have been created
-            // with a permissive default umask. Do not leave shared write access.
-            if m.permissions().mode() & 0o077 != 0 {
-                fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-            }
-        }
-        #[cfg(windows)]
-        fs::create_dir_all(&dir)?;
-        if !fs::symlink_metadata(&dir)?.file_type().is_dir() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "unsafe data directory"));
-        }
-        Ok(dir)
-    }
-
-    fn instance_lock() -> io::Result<Option<File>> {
-        let path = data_dir()?.join("resident.lock");
-        match fs::symlink_metadata(&path) {
-            Ok(m) if !m.file_type().is_file() => return Err(io::Error::new(io::ErrorKind::InvalidInput, "unsafe lock")),
-            Ok(_) => (),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
-        }
-        let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
-        match lock.try_lock() {
-            Ok(()) => Ok(Some(lock)),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(e) => Err(io::Error::other(e)),
-        }
-    }
-
     pub fn run(ready: bool) -> io::Result<i32> {
-        let Some(_lock) = instance_lock()? else { return Ok(if ready { 2 } else { 0 }); };
+        let dir = ko_eng_lifecycle::user_data_dir()?;
+        let lock = if ready {
+            ko_eng_lifecycle::start_handoff_candidate(&dir)?
+        } else {
+            ko_eng_lifecycle::start_normal(&dir)?
+        };
+        let Some(_lock) = lock else { return Ok(if ready { 2 } else { 0 }); };
         READY_MODE.store(ready, Ordering::Release);
         READY_SENT.store(false, Ordering::Release);
         let result = unsafe { ko_native_run() };
@@ -102,7 +61,10 @@ mod native {
     // Normal startup performs no IPC or output. A failed handshake exits.
     #[no_mangle]
     pub extern "C" fn ko_resident_ready() -> i32 {
-        if !READY_MODE.load(Ordering::Acquire) { return 1; }
+        if !READY_MODE.load(Ordering::Acquire) {
+            if !READY_SENT.swap(true, Ordering::AcqRel) { ko_schedule(); }
+            return 1;
+        }
         if READY_SENT.swap(true, Ordering::AcqRel) { return 1; }
         i32::from(write_ready(io::stdout().lock(), env!("CARGO_PKG_VERSION")).is_ok())
     }

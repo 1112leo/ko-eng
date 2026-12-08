@@ -13,7 +13,6 @@ extern int ko_resident_ready(void);
 #define CHECK 101
 #define STARTUP 102
 #define QUIT 103
-#define TIMER 1
 #define TRAY_RETRY 2
 #define READY (WM_APP+2)
 static BOOL ready_posted;
@@ -124,11 +123,9 @@ static LRESULT CALLBACK window_proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (lp==WM_RBUTTONUP || lp==WM_LBUTTONUP || lp==WM_CONTEXTMENU) menu(wnd);
             return 0;
         case WM_TIMER:
-            if (wp==TIMER) ko_schedule();
             if (wp==TRAY_RETRY) ensure_tray(wnd);
             return 0;
         case WM_DESTROY:
-            KillTimer(wnd,TIMER);
             KillTimer(wnd,TRAY_RETRY);
             ko_shutdown();
             Shell_NotifyIconW(NIM_DELETE,&icon);
@@ -155,10 +152,6 @@ int ko_native_run(void) {
     icon.hIcon = LoadIconW(NULL,IDI_APPLICATION);
     wcscpy(icon.szTip,L"ko-eng");
     if (!ensure_tray(wnd)) return 2;
-    if (ko_updates_configured()) {
-        if (!SetTimer(wnd,TIMER,6*60*60*1000,NULL)) { DestroyWindow(wnd); return 2; }
-        ko_schedule();
-    }
     MSG message;
     BOOL result;
     while ((result=GetMessageW(&message,NULL,0,0))>0) { TranslateMessage(&message); DispatchMessageW(&message); }

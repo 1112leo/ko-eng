@@ -60,7 +60,6 @@ static NSString *updateLabel(void) {
 @property(nonatomic,strong) NSMenuItem *startupItem;
 @property(nonatomic,strong) NSMenuItem *updateItem;
 @property(nonatomic,strong) NSMenuItem *checkItem;
-@property(nonatomic,strong) NSTimer *timer;
 - (void)check:(id)sender;
 - (void)ready:(id)sender;
 - (void)toggle:(id)sender;
@@ -68,7 +67,7 @@ static NSString *updateLabel(void) {
 @end
 @implementation KoMenu
 - (void)check:(id)sender { (void)sender; ko_schedule(); }
-- (void)ready:(id)sender { (void)sender; if (!ko_resident_ready()) [NSApp terminate:nil]; else ko_schedule(); }
+- (void)ready:(id)sender { (void)sender; if (!ko_resident_ready()) [NSApp terminate:nil]; }
 - (void)toggle:(id)sender {
     (void)sender;
     int state=ko_native_autostart(-1);
@@ -78,7 +77,7 @@ static NSString *updateLabel(void) {
     }
 }
 - (void)quit:(id)sender { (void)sender; [NSApp terminate:nil]; }
-- (void)applicationWillTerminate:(NSNotification *)note { (void)note; [self.timer invalidate]; ko_shutdown(); }
+- (void)applicationWillTerminate:(NSNotification *)note { (void)note; ko_shutdown(); }
 - (void)menuWillOpen:(NSMenu *)menu {
     (void)menu;
     self.updateItem.title=updateLabel();
@@ -112,14 +111,8 @@ int ko_native_run(void) {
         NSMenuItem *quit=[[NSMenuItem alloc] initWithTitle:@"Quit ko-eng" action:@selector(quit:) keyEquivalent:@"q"];
         quit.target=controller; [menu addItem:quit];
         controller.statusItem.menu=menu;
-        if (ko_updates_configured()) {
-            controller.timer=[NSTimer scheduledTimerWithTimeInterval:21600 target:controller selector:@selector(check:) userInfo:nil repeats:YES];
-            controller.timer.tolerance=300;
-            ko_schedule();
-        }
         [controller performSelector:@selector(ready:) withObject:nil afterDelay:0];
         [NSApp run];
-        [controller.timer invalidate];
         return 0;
     }
 }

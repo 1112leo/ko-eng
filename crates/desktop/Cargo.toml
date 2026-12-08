@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version = "1.89"
 
 [dependencies]
+ko-eng-lifecycle = { path = "../lifecycle" }
 ko-eng-core = { path = "../core" }
 
 [build-dependencies]

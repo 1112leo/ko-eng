@@ -253,3 +253,64 @@ pub fn install_stopped_resident(
     let _ = fs::remove_file(store.root().join(RESIDENT.backup));
     Ok((version, child))
 }
+
+/// The updater holds the startup gate from before graceful shutdown until the
+/// new resident or restored previous resident has signaled readiness.
+/// The callback must stop the actual original process and wait for its exit;
+/// it must not kill an arbitrary PID or return success based only on a lock.
+/// This entrypoint is intentionally not called by the check-only release worker.
+#[derive(Debug)]
+pub enum HandoffError {
+    Storage, Busy, StopFailed, Install(InstallError), RestoreFailed,
+}
+
+#[derive(Debug)]
+pub enum HandoffOutcome {
+    Updated(Version, Child),
+    Restored { update_error: InstallError, child: Child },
+}
+
+pub fn install_exclusive_resident(
+    store: &UpdateStore,
+    staged: &mut StagedUpdate,
+    stop_and_wait: impl FnOnce() -> io::Result<()>,
+    verify_platform: impl Fn(&Path) -> io::Result<()>,
+) -> Result<HandoffOutcome, HandoffError> {
+    if !store.is_resident() { return Err(HandoffError::Install(InstallError::WrongJournal)); }
+    let dir = ko_eng_lifecycle::user_data_dir().map_err(|_| HandoffError::Storage)?;
+    let gate = ko_eng_lifecycle::Handoff::begin(&dir).map_err(|_| HandoffError::Storage)?
+        .ok_or(HandoffError::Busy)?;
+    let initial = store.status().map_err(|e| HandoffError::Install(InstallError::Transaction(e)))?;
+    if initial.pending.is_some() || exists_regular(&store.root().join(RESIDENT.backup)).map_err(HandoffError::Install)? {
+        return Err(HandoffError::Install(InstallError::RecoveryRequired));
+    }
+    // Reject obvious invalid candidates before stopping the existing process.
+    if staged.asset().target() != crate::trial::host_target() || staged.asset().version() <= &initial.active {
+        return Err(HandoffError::Install(InstallError::Trial(TrialError::WrongTarget)));
+    }
+    staged.verify_again().map_err(|e| HandoffError::Install(InstallError::Download(e)))?;
+    let app = store.root().join(RESIDENT.app);
+    verify_platform(&app).map_err(|_| HandoffError::Install(InstallError::PlatformRejected))?;
+    stop_and_wait().map_err(|_| HandoffError::StopFailed)?;
+    if !gate.stopped().map_err(|_| HandoffError::Storage)? {
+        return Err(HandoffError::StopFailed);
+    }
+    match install_stopped_resident(store, staged, &verify_platform) {
+        Ok((version, child)) => Ok(HandoffOutcome::Updated(version, child)),
+        Err(error) => {
+            // Never launch a binary when the transaction/child state is ambiguous.
+            if matches!(&error, InstallError::RecoveryFailed | InstallError::RecoveryRequired) {
+                return Err(HandoffError::Install(error));
+            }
+            let status = store.status().map_err(|_| HandoffError::RestoreFailed)?;
+            if status.active != initial.active || status.pending.is_some()
+                || exists_regular(&store.root().join(RESIDENT.backup)).map_err(|_| HandoffError::RestoreFailed)?
+                || !gate.stopped().map_err(|_| HandoffError::RestoreFailed)? {
+                return Err(HandoffError::Install(error));
+            }
+            verify_platform(&app).map_err(|_| HandoffError::RestoreFailed)?;
+            let child = resident_restart::launch(&app, &initial.active).map_err(|_| HandoffError::RestoreFailed)?;
+            Ok(HandoffOutcome::Restored { update_error: error, child })
+        }
+    }
+}
