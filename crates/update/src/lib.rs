@@ -2,8 +2,10 @@
 pub mod download;
 pub mod transaction;
 pub mod trial;
+#[cfg(any(windows, target_os = "macos"))]
+pub mod standalone_install;
 #[cfg(windows)]
-pub mod windows_install;
+pub use standalone_install as windows_install;
 use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
 use serde::Deserialize;

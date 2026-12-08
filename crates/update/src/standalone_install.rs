@@ -1,4 +1,4 @@
-//! Windows standalone executable replacement, for a stopped application.
+//! Windows/macOS standalone executable replacement, for a stopped application.
 //! Development-only until a real publisher verifier and private install directory
 //! provisioning are integrated. Never elevate, use a shell, or terminate the app.
 //! Caller must exclusively coordinate the app lifecycle as well as hold UpdateStore.
@@ -17,8 +17,16 @@ use std::{
     time::Duration,
 };
 
-const APP: &str = "ko-eng.exe";
-const BACKUP: &str = "ko-eng.previous.exe";
+pub const APP: &str = if cfg!(windows) { "ko-eng.exe" } else { "ko-eng" };
+pub const BACKUP: &str = if cfg!(windows) { "ko-eng.previous.exe" } else { "ko-eng.previous" };
+fn executable(file: &File) -> Result<(), InstallError> {
+    #[cfg(unix)] {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o700)).map_err(|_| InstallError::Storage)?;
+    }
+    #[cfg(windows)] { let _ = file; }
+    Ok(())
+}
 const LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -62,6 +70,7 @@ fn copy_bounded(source: &Path, root: &Path) -> Result<tempfile::NamedTempFile, I
     if n == 0 || n > MAX_ARTIFACT {
         return Err(InstallError::Integrity(Error::Size));
     }
+    executable(tmp.as_file())?;
     tmp.as_file().sync_all().map_err(|_| InstallError::Storage)?;
     Ok(tmp)
 }
@@ -70,7 +79,7 @@ fn copy_bounded(source: &Path, root: &Path) -> Result<tempfile::NamedTempFile, I
 /// The journal is the commit point: a pending version is not activated.
 /// If backup restoration fails, retain pending and backup for another attempt.
 /// A missing backup with pending implies interruption before replacement.
-/// Windows power-loss durability and hostile local file modification are outside
+/// Power-loss durability and hostile local file modification are outside
 /// this prototype's guarantees. The caller must provision a trusted directory.
 pub fn recover_interrupted(store: &UpdateStore) -> Result<bool, InstallError> {
     let root = store.root();
@@ -115,6 +124,7 @@ fn replace_and_check(
     let mut next = tempfile::Builder::new().prefix("replace-").suffix(".exe")
         .tempfile_in(root).map_err(|_| InstallError::Storage)?;
     staged.copy_verified_to(next.as_file_mut()).map_err(InstallError::Download)?;
+    executable(next.as_file())?;
     next.as_file().sync_all().map_err(|_| InstallError::Storage)?;
     verify_platform(next.path()).map_err(|_| InstallError::PlatformRejected)?;
     staged.asset().verify(regular(next.path())?).map_err(InstallError::Integrity)?;
